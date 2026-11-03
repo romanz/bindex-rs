@@ -137,6 +137,29 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// Make sure bitcoind supports the required REST API endpoints.
+fn check_rest_api(client: &client::Client, genesis_hash: BlockHash) -> Result<(), Error> {
+    let genesis_block = client.get_block_bytes(genesis_hash)?;
+    // * /rest/getspenttxouts/ (added in https://github.com/bitcoin/bitcoin/pull/32540)
+    match client.get_spent_bytes(genesis_hash) {
+        Err(client::Error::Http(ureq::Error::StatusCode(404))) => Err(Error::NotSupported)?,
+        res => res?,
+    };
+    // * /rest/blockpart/ (added in https://github.com/bitcoin/bitcoin/pull/33657)
+    let txpos = index::TxBlockPos {
+        offset: 0,
+        size: genesis_block
+            .len()
+            .try_into()
+            .expect("too large genesis block"),
+    };
+    match client.get_block_part(genesis_hash, txpos) {
+        Err(client::Error::Http(ureq::Error::StatusCode(404))) => Err(Error::NotSupported)?,
+        res => assert_eq!(index::BlockBytes::new(res?), genesis_block),
+    };
+    Ok(())
+}
+
 impl IndexedChain {
     /// Open an existing DB, or create if missing.
     /// Use binary format REST API for fetching the data from bitcoind.
@@ -163,26 +186,7 @@ impl IndexedChain {
         );
         let client = client::Client::new(agent, config.url);
         let genesis_hash = client.get_blockhash_by_height(0)?;
-        let genesis_block = client.get_block_bytes(genesis_hash)?;
-
-        // make sure bitcoind supports the required REST API endpoints
-        // * /rest/getspenttxouts/ (added in https://github.com/bitcoin/bitcoin/pull/32540)
-        match client.get_spent_bytes(genesis_hash) {
-            Err(client::Error::Http(ureq::Error::StatusCode(404))) => Err(Error::NotSupported)?,
-            res => res?,
-        };
-        // * /rest/blockpart/ (added in https://github.com/bitcoin/bitcoin/pull/33657)
-        let txpos = index::TxBlockPos {
-            offset: 0,
-            size: genesis_block
-                .len()
-                .try_into()
-                .expect("too large genesis block"),
-        };
-        match client.get_block_part(genesis_hash, txpos) {
-            Err(client::Error::Http(ureq::Error::StatusCode(404))) => Err(Error::NotSupported)?,
-            res => assert_eq!(index::BlockBytes::new(res?), genesis_block),
-        };
+        check_rest_api(&client, genesis_hash)?;
 
         let store = db::DB::open(config.db_path)?;
         let headers = headers::Headers::new(store.headers()?);
