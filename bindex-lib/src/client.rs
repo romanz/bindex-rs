@@ -19,6 +19,12 @@ pub enum Error {
 
     #[error("decoding failed: {0}")]
     Decoding(#[from] bitcoin::consensus::encode::Error),
+
+    #[error("JSON decoding failed: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("invalid block hash: {0}")]
+    BlockHash(#[from] bitcoin::hashes::hex::HexToArrayError),
 }
 
 pub struct Client {
@@ -59,6 +65,19 @@ impl Client {
         };
         error!("GET {} failed: {:?}", url, err);
         Err(Error::Http(err))
+    }
+
+    /// Hash of the current chain tip.
+    /// Its block and undo data are available even on a pruned node.
+    pub fn get_best_blockhash(&self) -> Result<BlockHash, Error> {
+        #[derive(serde::Deserialize)]
+        struct ChainInfo {
+            bestblockhash: String,
+        }
+        let url = format!("{}/rest/chaininfo.json", self.url);
+        let data = self.get_bytes(&url)?;
+        let info: ChainInfo = serde_json::from_slice(&data)?;
+        Ok(info.bestblockhash.parse()?)
     }
 
     pub fn get_blockhash_by_height(&self, height: usize) -> Result<BlockHash, Error> {
@@ -128,6 +147,10 @@ mod tests {
         node.client.generate_to_address(BLOCKS, &addr).unwrap();
 
         let client = Client::new(Agent::new_with_defaults(), node.rpc_url());
+        assert_eq!(
+            client.get_best_blockhash().unwrap(),
+            client.get_blockhash_by_height(BLOCKS).unwrap()
+        );
         for i in 0..=BLOCKS {
             let hash = client.get_blockhash_by_height(i).unwrap();
             let block = client.get_block_bytes(hash).unwrap();
